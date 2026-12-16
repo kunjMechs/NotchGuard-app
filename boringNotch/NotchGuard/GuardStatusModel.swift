@@ -14,6 +14,7 @@ final class GuardStatusModel: ObservableObject {
 
     private init() {
         refresh()
+        TabGuard.shared.start()
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
