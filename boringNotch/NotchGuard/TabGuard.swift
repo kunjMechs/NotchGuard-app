@@ -12,6 +12,9 @@ final class TabGuard {
     private var matcher: BlockMatcher?
     private var matcherLoadedAt = Date.distantPast
     private var timer: Timer?
+    /// Touched only on `queue`.
+    private var pending = false
+    static let closeDelay: TimeInterval = 1.2
 
     func start() {
         guard timer == nil else { return }
@@ -26,14 +29,31 @@ final class TabGuard {
             matcher = BlockMatcher(domains: text.split(separator: "\n").map(String.init))
             matcherLoadedAt = Date()
         }
-        guard let matcher else { return }
-        for id in Self.browsers where !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty {
-            // Only talk to a browser that is already running: "tell application" would launch it.
+        guard let matcher, !pending else { return }
+        guard Self.runningBrowsers().contains(where: { id in tabs(of: id).contains { matcher.isBlocked($0.url) } })
+        else { return }
+        // The cat drops out of the notch; the close lands on its swat, on this timer, not on the animation.
+        pending = true
+        DispatchQueue.main.async { CatPanel.shared.play() }
+        queue.asyncAfter(deadline: .now() + Self.closeDelay) { [weak self] in
+            self?.closeBlocked(matcher)
+            self?.pending = false
+        }
+    }
+
+    /// Re-lists tabs at close time: indexes from before the wait may have shifted.
+    private func closeBlocked(_ matcher: BlockMatcher) {
+        for id in Self.runningBrowsers() {
             let blocked = tabs(of: id).filter { matcher.isBlocked($0.url) }
             for tab in blocked.sorted(by: { ($0.window, $0.index) > ($1.window, $1.index) }) {
                 run("tell application id \"\(id)\" to close tab \(tab.index) of window \(tab.window)")
             }
         }
+    }
+
+    /// Only talk to a browser that is already running: "tell application" would launch it.
+    private static func runningBrowsers() -> [String] {
+        browsers.filter { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
     }
 
     private func tabs(of id: String) -> [(window: Int, index: Int, url: String)] {
