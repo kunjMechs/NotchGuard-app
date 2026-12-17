@@ -1,4 +1,5 @@
 import AppKit
+import FocusCore
 import GuardCore
 
 /// Closes Chrome and Safari tabs whose site is on the NotchGuard blocklist, every 3 s.
@@ -14,7 +15,8 @@ final class TabGuard {
     private var timer: Timer?
     /// Touched only on `queue`.
     private var pending = false
-    static let closeDelay: TimeInterval = 1.2
+    /// When the cat is already busy (e.g. with Spotify), close without it.
+    static let busyDelay: TimeInterval = 0.3
 
     func start() {
         guard timer == nil else { return }
@@ -30,15 +32,36 @@ final class TabGuard {
             matcherLoadedAt = Date()
         }
         guard let matcher, !pending else { return }
-        guard Self.runningBrowsers().contains(where: { id in tabs(of: id).contains { matcher.isBlocked($0.url) } })
-        else { return }
-        // The cat drops out of the notch; the close lands on its swat, on this timer, not on the animation.
+        var hit: (browser: String, window: Int, index: Int, count: Int)?
+        for id in Self.runningBrowsers() {
+            let all = tabs(of: id)
+            if let b = all.first(where: { matcher.isBlocked($0.url) }) {
+                hit = (id, b.window, b.index, all.filter { $0.window == b.window }.count)
+                break
+            }
+        }
+        guard let hit else { return }
+        // The cat walks to the tab; the close lands on its swat, on this timer, not on the animation.
         pending = true
-        DispatchQueue.main.async { CatPanel.shared.play() }
-        queue.asyncAfter(deadline: .now() + Self.closeDelay) { [weak self] in
+        let swat = DispatchQueue.main.sync {
+            MainActor.assumeIsolated { CatStage.shared.play(toward: Self.catTarget(hit)) }
+        }
+        queue.asyncAfter(deadline: .now() + (swat ?? Self.busyDelay)) { [weak self] in
             self?.closeBlocked(matcher)
             self?.pending = false
         }
+    }
+
+    /// Paw point on the blocked tab. AppleScript's window 1 is the frontmost, which is the window we can measure;
+    /// tabs in other windows use the front window's strip as an estimate.
+    @MainActor
+    private static func catTarget(_ hit: (browser: String, window: Int, index: Int, count: Int)) -> CGPoint {
+        guard let w = WindowFrames.front(of: hit.browser) else { return CatStage.fallbackTarget() }
+        // Safari's tab row runs edge to edge; Chrome's starts after the window buttons and ends before its own buttons.
+        let (leading, trailing) = hit.browser == "com.apple.Safari" ? (10.0, 10.0) : (80.0, 100.0)
+        return CGPoint(x: TabGeometry.tabCenterX(windowX: w.minX, windowWidth: w.width, index: hit.index, count: hit.count,
+                                                 leading: leading, trailing: trailing),
+                       y: w.maxY)
     }
 
     /// Re-lists tabs at close time: indexes from before the wait may have shifted.
